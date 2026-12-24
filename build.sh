@@ -4,6 +4,7 @@ set -euo pipefail
 
 TESTED_GAME_VERSION="v0.107.1" # Steam's public branch
 TESTED_BETA_VERSION="v0.113.1" # Steam's public-beta branch
+MERGED_GAME_VERSION="v0.111.1" # Steam's public branch since November 2026; support merged in 6fba61e
 GODOT_VERSION="4.5.1"
 DOTNET_VERSION="9.0.318"
 GDRE_VERSION="2.7.0"
@@ -35,8 +36,11 @@ Usage: ./build.sh --game <folder> [options]
   --xcode <path>      Xcode (26 or newer) to build with. Default: the newest in /Applications, ~/Applications and
                       ~/Downloads. Xcode 27.1+ makes the game fill an iPhone Duo's screens (see README).
   --icon game         Use the game's own pixel-art icon instead of rendering the Ironclad close-up.
+  --prep              Without the game: download the tools, compile the engine and build an empty test app, to
+                      check that this Mac can do it. The real build then reuses the tools and the engine.
   --clean             Delete build/work first (downloaded tools are kept).
-  --no-ota            Don't download script updates (see tools/ota.sh) in the app.
+  --ota               Let the app download script updates from the port's author (see tools/ota.sh). Off here.
+  --no-ota            Don't (the default in this copy).
   --ota-url <url>     Where the app looks for script updates (a fork's own "ota" release).
   --shaders <folder>  Shader cache and pipelines harvested from a device (tools/harvest_shaders.sh) to precompile
                       into the app and warm up in the background at launch, so new effects don't freeze the game
@@ -53,8 +57,8 @@ show() { local p="${1#$ROOT/}"; echo "$p"; }
 step() { echo "==> $*"; }
 
 GAME_DIR="${STS2_GAME_DIR:-}"; TEAM=""; UNSIGNED=0; INSTALL=0; DEVICE=""; BUNDLE_ID=""; XCODE_APP="${XCODE_APP:-}"; SIM=0
-ICON_MODE="ironclad"; CLEAN=0
-OTA=1; OTA_URL="https://github.com/FlyingViet/sts2-ios-launch/releases/download/ota/"; SHADERS=""
+ICON_MODE="ironclad"; CLEAN=0; PREP=0
+OTA=0; OTA_URL="https://github.com/FlyingViet/sts2-ios-launch/releases/download/ota/"; SHADERS=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
 		--game) GAME_DIR="$2"; shift 2 ;;
@@ -67,6 +71,8 @@ while [[ $# -gt 0 ]]; do
 		--xcode) XCODE_APP="$2"; shift 2 ;;
 		--icon) ICON_MODE="$2"; shift 2 ;;
 		--clean) CLEAN=1; shift ;;
+		--prep) PREP=1; shift ;;
+		--ota) OTA=1; shift ;;
 		--no-ota) OTA=0; shift ;;
 		--ota-url) OTA_URL="$2"; shift 2 ;;
 		--shaders) SHADERS="$2"; shift 2 ;;
@@ -75,6 +81,10 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 [[ "$ICON_MODE" == "ironclad" || "$ICON_MODE" == "game" ]] || die "--icon must be 'game' (or omitted)"
+if [[ $PREP -eq 1 ]]; then
+	[[ $SIM -eq 0 && $INSTALL -eq 0 && -z "$GAME_DIR" ]] || die "--prep only checks the tools: use it without --game, --install or --simulator"
+	UNSIGNED=1; WORK="$BUILD/prep-work" # separate, so nothing of the empty test app ends up in the real one
+fi
 [[ $UNSIGNED -eq 1 && $INSTALL -eq 1 ]] && die "--install needs a signed build; drop --unsigned"
 [[ $SIM -eq 1 && $UNSIGNED -eq 1 ]] && die "--simulator builds aren't signed anyway; drop --unsigned"
 [[ $SIM -eq 1 && "$(uname -m)" != "arm64" ]] && die "--simulator needs an Apple silicon Mac"
@@ -114,6 +124,10 @@ mark_done() { echo "$2" > "$WORK/$1.stamp"; }
 command -v python3 >/dev/null && python3 -c 1 2>/dev/null || die "python3 is missing: install Xcode first"
 [[ $CLEAN -eq 1 ]] && rm -rf "$WORK"
 mkdir -p "$TOOLS" "$WORK" "$LOGS"
+FREE_GB="$(df -k "$BUILD" | awk 'NR==2 { print int($4 / 1048576) }')"
+if [[ "$FREE_GB" -lt 15 && -z "$(ls "$TOOLS"/engine/.ok-* 2>/dev/null)" ]]; then
+	echo "warning: only $FREE_GB GB free on this disk; the first build needs about 15 GB."
+fi
 
 # ---------------------------------------------------------------------------------------------------- Xcode
 # Xcode 26 or newer; the newest one found is used. Built with the iOS 27.1 SDK (Xcode 27.1+), the game fills both
@@ -142,6 +156,10 @@ IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null)" || die "the iOS SD
 echo "Xcode: $XCODE_APP ($(defaults read "$XCODE_APP/Contents/Info" CFBundleShortVersionString))"
 
 # ---------------------------------------------------------------------------------------------------- game files
+if [[ $PREP -eq 1 ]]; then
+	GAME_VERSION="v0.0.1"; PCK=""; INFO=""; GAME_DATA=""
+	echo "Game: none (--prep)"
+else
 if [[ -z "$GAME_DIR" ]]; then
 	GAME_DIR="$HOME/Library/Application Support/Steam/steamapps/common/Slay the Spire 2"
 	[[ -d "$GAME_DIR" ]] || { usage; die "pass --game <your Slay the Spire 2 folder>"; }
@@ -161,10 +179,12 @@ if [[ -n "$INFO" ]]; then GAME_VERSION="$(python3 -c 'import json,sys; print(jso
 echo "Game: $GAME_VERSION"
 echo "      $PCK"
 echo "      $GAME_DATA"
-if [[ "$GAME_VERSION" != "$TESTED_GAME_VERSION" && "$GAME_VERSION" != "$TESTED_BETA_VERSION" ]]; then
+if [[ "$GAME_VERSION" != "$TESTED_GAME_VERSION" && "$GAME_VERSION" != "$TESTED_BETA_VERSION" \
+	&& "$GAME_VERSION" != "$MERGED_GAME_VERSION" ]]; then
 	echo "warning: this was tested with $TESTED_GAME_VERSION (Steam's public branch) and $TESTED_BETA_VERSION (its beta)."
 	echo "         Other versions may fail to patch, and multiplayer needs every player on the same version."
 fi
+fi # --prep
 SHORT_VERSION="${GAME_VERSION#v}"
 
 # ---------------------------------------------------------------------------------------------------- signing
@@ -298,10 +318,22 @@ if [[ ! -f "$TOOLS/engine/.ok-$GODOT_VERSION-$ENGINE_PATCH_ID" ]]; then
 	touch "$TOOLS/engine/.ok-$GODOT_VERSION-$ENGINE_PATCH_ID"
 fi
 TOOLS_ID="godot $GODOT_VERSION dotnet $DOTNET_VERSION gdre $GDRE_VERSION fmod $FMOD_GDE_VERSION spine $SPINE_VERSION ios ${SPINE_SRC_COMMIT:0:12} $SPINE_PATCH_ID"
-PCK_ID="$(stat -f '%z %m' "$PCK") $PCK"
+if [[ $PREP -eq 1 ]]; then PCK_ID="none"; else PCK_ID="$(stat -f '%z %m' "$PCK") $PCK"; fi
 
 # ---------------------------------------------------------------------------------------------------- icon
+if [[ $PREP -eq 1 && ! -f "$WORK/icon.png" ]]; then
+	# A plain 1024x1024 square stands in for the icon, which normally comes from the game files.
+	python3 -c '
+import struct, sys, zlib
+n = 1024
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+rows = (b"\0" + bytes((70, 40, 90)) * n) * n
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0))
+	+ chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+' "$WORK/icon.png"
+fi
 FP="$(fingerprint "$ROOT/src/icon" "$PCK_ID" "$ICON_MODE" "$TOOLS_ID")"
+if [[ $PREP -eq 1 ]]; then mark_done icon "$FP"; fi
 if ! up_to_date icon "$FP" || [[ ! -f "$WORK/icon.png" ]]; then
 	step "Making the app icon from your game files"
 	rm -f "$WORK/icon.png"
@@ -389,6 +421,7 @@ ENGINE_LIB="$X/sts2.xcframework/ios-arm64/libgodot.a"
 [[ -f "$ENGINE_LIB" ]] || die "unexpected Godot export layout: $ENGINE_LIB missing"
 cmp -s "$ENGINE_IOS_LIB" "$ENGINE_LIB" || cp "$ENGINE_IOS_LIB" "$ENGINE_LIB"
 
+if [[ $PREP -eq 0 ]]; then # the next three parts work on the game files
 # ---------------------------------------------------------------------------------------------------- game code
 # IL-patch the game's sts2.dll (Steam Cloud saves, direct-IP multiplayer, iOS fixes) and stock GodotSharp, then
 # compile them with the port's code to one native iOS library (NativeAOT).
@@ -476,6 +509,8 @@ if ! up_to_date pck "$FP" || [[ ! -f "$WORK/sts2.pck" ]]; then
 	mark_done pck "$FP"
 fi
 rm -f "$X/sts2.pck" && cp -c "$WORK/sts2.pck" "$X/sts2.pck" 2>/dev/null || cp "$WORK/sts2.pck" "$X/sts2.pck"
+
+fi # --prep
 
 # ---------------------------------------------------------------------------------------------------- Metal hooks
 # Records the pipelines the game creates, warms up the listed ones at launch, and times compiles
@@ -588,6 +623,12 @@ else
 fi
 APP="$WORK/derived/Build/Products/Release-iphoneos/sts2.app"
 [[ -d "$APP" ]] || die "no app built (see $(show "$LOGS/xcodebuild.log"))"
+if [[ $PREP -eq 1 ]]; then
+	echo
+	echo "Prep done: the tools, the engine and an empty test app all built on this Mac."
+	echo "Next, with the game installed:  ./build.sh --unsigned --game \"<your Slay the Spire 2 folder>\""
+	exit 0
+fi
 # Xcode makes a full 2 GB copy of the pck in the app. Swap in an APFS clone of the identical file to save that
 # space (same bytes, so the app's signature still holds). Silently skipped on disks without clones.
 C="$APP/.sts2.pck.clone"

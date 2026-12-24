@@ -1,0 +1,43 @@
+name: Prep test (no game files)
+
+# Runs ./build.sh --prep on a GitHub Mac: downloads the tools, compiles the engine and Spine, and builds an empty
+# test app. Uses no game files, passwords or secrets, and only keeps the build logs.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - build.sh
+      - src/engine/**
+      - src/godot/**
+      - src/ios/**
+      - src/spine/**
+      - .github/workflows/prep.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prep:
+    runs-on: macos-26
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: build/tools
+          key: tools-${{ runner.os }}-${{ hashFiles('build.sh', 'src/engine/**', 'src/spine/**') }}
+      - name: Build without the game
+        run: ./build.sh --prep
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prep-logs
+          path: build/logs
+          if-no-files-found: ignore
+          retention-days: 7
