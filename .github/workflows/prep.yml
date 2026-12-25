@@ -23,21 +23,26 @@ concurrency:
 
 jobs:
   prep:
-    runs-on: macos-26
-    timeout-minutes: 150
+    # Two kinds of Mac, because GitHub sometimes has none free of one kind. Either passing is enough.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:
           path: build/tools
-          key: tools-${{ runner.os }}-${{ hashFiles('build.sh', 'src/engine/**', 'src/spine/**') }}
+          key: tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.sh', 'src/engine/**', 'src/spine/**') }}
       - name: Build without the game
         run: ./build.sh --prep
       - name: Keep the logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: prep-logs
+          name: prep-logs-${{ matrix.mac }}
           path: build/logs
           if-no-files-found: ignore
           retention-days: 7
